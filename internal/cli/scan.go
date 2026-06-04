@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"drifthound/internal/diff"
 	"drifthound/internal/resource"
 	"drifthound/internal/state"
+	"drifthound/internal/state/idpsource"
 	"drifthound/internal/state/local"
 	"drifthound/internal/state/s3source"
 	"drifthound/internal/state/tfcsource"
@@ -30,6 +32,12 @@ type sourceFlags struct {
 	tfcHost       string
 	tfcWorkspaces []string
 	tfcPrefixes   []string
+
+	idpOrg        string
+	idpToken      string
+	idpHost       string
+	idpWorkspaces []string
+	idpPrefixes   []string
 }
 
 func newScanCommand() *cobra.Command {
@@ -112,6 +120,11 @@ func newScanCommand() *cobra.Command {
 	cmd.Flags().StringVar(&src.tfcHost, "tfc-host", "", "TFC/TFE host (default app.terraform.io)")
 	cmd.Flags().StringSliceVar(&src.tfcWorkspaces, "tfc-workspace", nil, "exact workspace name to include (repeatable)")
 	cmd.Flags().StringSliceVar(&src.tfcPrefixes, "tfc-workspace-prefix", nil, "workspace name prefix to include (repeatable)")
+	cmd.Flags().StringVar(&src.idpOrg, "idp-org", "", "InfraDots organization (enables the InfraDots source)")
+	cmd.Flags().StringVar(&src.idpToken, "idp-token", "", "InfraDots API token (falls back to IDP_TOKEN env)")
+	cmd.Flags().StringVar(&src.idpHost, "idp-host", "", "InfraDots host (default app.infradots.com)")
+	cmd.Flags().StringSliceVar(&src.idpWorkspaces, "idp-workspace", nil, "exact InfraDots workspace name to include (repeatable)")
+	cmd.Flags().StringSliceVar(&src.idpPrefixes, "idp-workspace-prefix", nil, "InfraDots workspace name prefix to include (repeatable)")
 	cmd.Flags().StringVar(&src.awsRegion, "aws-region", "", "bootstrap region for the AWS client (defaults to AWS_REGION / shared config)")
 	cmd.Flags().StringSliceVar(&regions, "regions", nil, "AWS regions in scope")
 	cmd.Flags().StringSliceVar(&accounts, "accounts", nil, "AWS account IDs in scope")
@@ -176,6 +189,28 @@ func buildStateSources(ctx context.Context, src sourceFlags, debugLogger func(fo
 		sources = append(sources, tfc)
 	}
 
+	if src.idpOrg != "" {
+		token := src.idpToken
+		if token == "" {
+			token = os.Getenv("IDP_TOKEN")
+		}
+		idp, err := idpsource.New(idpsource.Config{
+			Host:         src.idpHost,
+			Token:        token,
+			Organization: src.idpOrg,
+			Workspaces:   src.idpWorkspaces,
+			Prefixes:     src.idpPrefixes,
+			Logf: func(format string, args ...any) {
+				fmt.Fprintf(os.Stderr, format+"\n", args...)
+			},
+			Debugf: debugLogger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, idp)
+	}
+
 	return sources, nil
 }
 
@@ -212,6 +247,10 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 		for _, ref := range refs {
 			rc, err := ref.Loader.Load(ctx)
 			if err != nil {
+				if errors.Is(err, state.ErrSkip) {
+					// Source already logged via its Logf; nothing else to do.
+					continue
+				}
 				return nil, fmt.Errorf("load %s: %w", ref.Name, err)
 			}
 			resources, err := tfstate.Parse(rc, ref.Name)

@@ -22,7 +22,7 @@ This three-bucket model is the main reason for drifthound's existence — graphi
 
 ## Status
 
-Alpha. End-to-end working: local-glob, S3, and Terraform Cloud / Enterprise state sources, Terraform state parsing, AWS Resource Explorer cloud collector, scope-aware diff. Terragrunt is not implemented yet.
+Alpha. End-to-end working: local-glob, S3, Terraform Cloud / Enterprise, and InfraDots state sources, Terraform state parsing, AWS Resource Explorer cloud collector, scope-aware diff. Terragrunt is not implemented yet.
 
 ## Install
 
@@ -79,6 +79,20 @@ export TFC_TOKEN=...   # or pass --tfc-token, or use TFE_TOKEN
 ```
 
 For self-hosted Terraform Enterprise, add `--tfc-host tfe.acme.com`.
+
+InfraDots workspaces use the same prefix / exact filter shape as TFC:
+
+```bash
+export IDP_TOKEN=...   # or pass --idp-token
+./drifthound scan \
+  --idp-org acme \
+  --idp-workspace-prefix prod- \
+  --idp-workspace shared-services \
+  --regions us-east-1,eu-west-1 \
+  --use-explorer
+```
+
+For self-hosted InfraDots, override `--idp-host <host>` (defaults to `app.infradots.com`). Workspaces without a current state version are logged and skipped rather than failing the scan.
 
 JSON output for CI checks:
 

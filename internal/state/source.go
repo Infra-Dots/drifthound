@@ -2,8 +2,14 @@ package state
 
 import (
 	"context"
+	"errors"
 	"io"
 )
+
+// ErrSkip signals that a Ref's Loader couldn't produce a state, but the
+// failure isn't fatal — the orchestrating code should log and move on.
+// Sources wrap this via fmt.Errorf(..., "%w", state.ErrSkip).
+var ErrSkip = errors.New("state: skip")
 
 // Source discovers state files from some backing store (local glob, S3, TFC).
 type Source interface {
