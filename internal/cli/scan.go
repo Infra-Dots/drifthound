@@ -20,7 +20,7 @@ func newScanCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:          "scan",
-		Short:        "Scan AWS and diff against Terraform state",
+		Short:        "Scan cloud providers and diff against Terraform state",
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
 			ctx := c.Context()
@@ -70,7 +70,8 @@ func newScanCommand() *cobra.Command {
 	cmd.Flags().StringSliceVar(&o.Regions, "regions", nil, "AWS regions in scope")
 	cmd.Flags().StringSliceVar(&o.Accounts, "accounts", nil, "AWS account IDs in scope")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON instead of a table")
-	cmd.Flags().BoolVar(&o.UseExplorer, "use-explorer", false, "enumerate live resources via AWS Resource Explorer")
+	cmd.Flags().StringSliceVar(&o.Providers, "providers", nil, "cloud providers to enumerate: aws (Resource Explorer), azure (Resource Graph). Repeatable")
+	cmd.Flags().BoolVar(&o.UseExplorer, "use-explorer", false, "enumerate live AWS resources via Resource Explorer (shorthand for --providers aws)")
 	cmd.Flags().StringVar(&o.ExplorerView, "explorer-view", "", "Resource Explorer view ARN (auto-detected from the aggregator index if empty)")
 	cmd.Flags().BoolVar(&debug, "debug", false, "log every outgoing URL / S3 URI to stderr")
 	cmd.Flags().StringSliceVar(&o.ExcludeServices, "exclude-service", nil, "AWS service identifiers to drop from the diff on both sides (e.g. iam, eks). 'resource-explorer-2' is always excluded. Repeatable.")
@@ -87,19 +88,19 @@ func printReport(r *scan.Report) {
 	if len(r.Drift) > 0 {
 		fmt.Println("\nDRIFT (in cloud, not in code):")
 		for _, x := range r.Drift {
-			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.ARN)
+			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.Key())
 		}
 	}
 	if len(r.Unscoped) > 0 {
 		fmt.Println("\nUNSCOPED (in cloud, outside every state's scope):")
 		for _, x := range r.Unscoped {
-			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.ARN)
+			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.Key())
 		}
 	}
 	if len(r.Ghost) > 0 {
 		fmt.Println("\nGHOST (in code, not in cloud):")
 		for _, x := range r.Ghost {
-			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.ARN)
+			fmt.Printf("  %s\t%s\t%s\n", x.Account, x.Region, x.Key())
 		}
 	}
 	for _, e := range r.Errors {

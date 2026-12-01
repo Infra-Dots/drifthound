@@ -27,8 +27,9 @@ type resourceInst struct {
 	Attributes map[string]any `json:"attributes"`
 }
 
-// Parse reads a Terraform state JSON document and returns the AWS-managed
-// resources within it. Non-AWS providers and data sources are skipped.
+// Parse reads a Terraform state JSON document and returns the managed
+// resources of every cloud provider drifthound knows (aws, azurerm). Other
+// providers and data sources are skipped; callers filter by enabled provider.
 func Parse(r io.Reader, sourceName string) ([]resource.Resource, error) {
 	var f fileFormat
 	if err := json.NewDecoder(r).Decode(&f); err != nil {
@@ -37,23 +38,33 @@ func Parse(r io.Reader, sourceName string) ([]resource.Resource, error) {
 
 	var out []resource.Resource
 	for _, e := range f.Resources {
-		if e.Mode != "managed" || !isAWS(e.Provider) {
+		if e.Mode != "managed" {
+			continue
+		}
+		provider := providerOf(e.Provider)
+		if provider == "" {
 			continue
 		}
 		for _, inst := range e.Instances {
-			out = append(out, toResource(e.Type, inst.Attributes))
+			out = append(out, toResource(provider, e.Type, inst.Attributes))
 		}
 	}
 	return out, nil
 }
 
-func isAWS(provider string) bool {
-	return strings.Contains(provider, "hashicorp/aws") || strings.Contains(provider, "\"aws\"")
+func providerOf(tfProvider string) string {
+	switch {
+	case strings.Contains(tfProvider, "hashicorp/aws") || strings.Contains(tfProvider, "\"aws\""):
+		return resource.ProviderAWS
+	case strings.Contains(tfProvider, "hashicorp/azurerm") || strings.Contains(tfProvider, "\"azurerm\""):
+		return resource.ProviderAzure
+	}
+	return ""
 }
 
-func toResource(tfType string, attrs map[string]any) resource.Resource {
+func toResource(provider, tfType string, attrs map[string]any) resource.Resource {
 	r := resource.Resource{
-		Provider: resource.ProviderAWS,
+		Provider: provider,
 		Type:     tfType,
 		Origin:   resource.OriginCode,
 	}
@@ -71,8 +82,16 @@ func toResource(tfType string, attrs map[string]any) resource.Resource {
 			}
 		}
 	}
-	if r.ARN != "" {
-		r.Service, r.Region, r.Account = resource.ParseARNScope(r.ARN)
+	switch provider {
+	case resource.ProviderAWS:
+		if r.ARN != "" {
+			r.Service, r.Region, r.Account = resource.ParseARNScope(r.ARN)
+		}
+	case resource.ProviderAzure:
+		r.Service, r.Account = resource.ParseARMIDScope(r.ID)
+		if loc, ok := attrs["location"].(string); ok {
+			r.Region = resource.NormalizeLocation(loc)
+		}
 	}
 	return r
 }

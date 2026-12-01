@@ -9,8 +9,10 @@ const (
 	OriginCloud Origin = "cloud"
 )
 
-// ProviderAWS is the only cloud provider today; GCP/Azure arrive in phase 1.
-const ProviderAWS = "aws"
+const (
+	ProviderAWS   = "aws"
+	ProviderAzure = "azure"
+)
 
 type Resource struct {
 	Provider string            `json:"provider"`
@@ -24,9 +26,15 @@ type Resource struct {
 	Origin   Origin            `json:"origin"`
 }
 
-// Key is the canonical identity used for diffing. ARN when available,
-// otherwise a composite that mirrors the same scope (service/region/account).
+// Key is the canonical identity used for diffing. AWS keys on the ARN; Azure
+// on the ARM resource ID, lowercased because ARM IDs are case-insensitive and
+// segment casing ("resourceGroups" vs "resourcegroups") varies between the
+// Resource Graph and Terraform state. Provider key spaces are structurally
+// disjoint ("arn:" vs "/subscriptions/").
 func (r Resource) Key() string {
+	if r.Provider == ProviderAzure {
+		return strings.ToLower(r.ID)
+	}
 	if r.ARN != "" {
 		return r.ARN
 	}
@@ -42,4 +50,29 @@ func ParseARNScope(arn string) (service, region, account string) {
 		return "", "", ""
 	}
 	return parts[2], parts[3], parts[4]
+}
+
+// ParseARMIDScope extracts (service, subscription) from an ARM resource ID
+// like /subscriptions/<sub>/resourceGroups/<rg>/providers/<Namespace>/<type>/<name>.
+// service is the lowercased provider namespace. Zero values for malformed input.
+func ParseARMIDScope(id string) (service, subscription string) {
+	segs := strings.Split(strings.TrimPrefix(id, "/"), "/")
+	for i := 0; i+1 < len(segs); i++ {
+		switch strings.ToLower(segs[i]) {
+		case "subscriptions":
+			if subscription == "" {
+				subscription = segs[i+1]
+			}
+		case "providers":
+			// The last /providers/ segment names the resource's own namespace.
+			service = strings.ToLower(segs[i+1])
+		}
+	}
+	return service, subscription
+}
+
+// NormalizeLocation canonicalizes an Azure location: "West Europe" and
+// "westeurope" are the same place.
+func NormalizeLocation(loc string) string {
+	return strings.ToLower(strings.ReplaceAll(loc, " ", ""))
 }

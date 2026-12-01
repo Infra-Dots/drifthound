@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+
 	"drifthound/internal/collector/cloud/explorer"
 )
 
@@ -90,6 +92,48 @@ func TestScanReport(t *testing.T) {
 	}
 	if strings.Contains(s, "null") {
 		t.Errorf("JSON contains null: %s", s)
+	}
+}
+
+func TestNormalizeProviders(t *testing.T) {
+	ps, err := normalizeProviders([]string{"Azure", "aws", "azure"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ps) != 2 || ps[0] != "aws" || ps[1] != "azure" {
+		t.Errorf("providers = %v", ps)
+	}
+	if _, err := normalizeProviders([]string{"gcp"}, false); err == nil {
+		t.Error("gcp accepted before its collector exists")
+	}
+}
+
+func TestAzureStateIgnoredWithoutAzureProvider(t *testing.T) {
+	// An azure resource in state must not become a ghost when only the
+	// historical aws-only diff runs.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "az.tfstate")
+	st := `{"version":4,"resources":[{"mode":"managed","type":"azurerm_storage_account","name":"sa","provider":"provider[\"registry.terraform.io/hashicorp/azurerm\"]","instances":[{"attributes":{"id":"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a","location":"westeurope"}}]}]}`
+	if err := os.WriteFile(path, []byte(st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Scan(context.Background(), Options{Globs: []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Ghost) != 0 || rep.Summary.Unverifiable != 0 {
+		t.Errorf("ghost=%d unverifiable=%d, want 0/0", len(rep.Ghost), rep.Summary.Unverifiable)
+	}
+}
+
+func TestClassifyAzure(t *testing.T) {
+	e := classifyAzure(&azcore.ResponseError{StatusCode: 403, ErrorCode: "AuthorizationFailed"})
+	if e.Code != CodeInsufficientPermissions || e.Remediation == "" {
+		t.Errorf("classify 403 = %+v", e)
+	}
+	e = classifyAzure(os.ErrDeadlineExceeded)
+	if e.Code != CodeSourceFailed {
+		t.Errorf("fallback = %+v", e)
 	}
 }
 
