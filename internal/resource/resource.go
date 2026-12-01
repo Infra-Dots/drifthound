@@ -9,15 +9,19 @@ const (
 	OriginCloud Origin = "cloud"
 )
 
+// ProviderAWS is the only cloud provider today; GCP/Azure arrive in phase 1.
+const ProviderAWS = "aws"
+
 type Resource struct {
-	ARN     string
-	ID      string
-	Type    string
-	Service string
-	Region  string
-	Account string
-	Tags    map[string]string
-	Origin  Origin
+	Provider string            `json:"provider"`
+	ARN      string            `json:"arn,omitempty"`
+	ID       string            `json:"id,omitempty"`
+	Type     string            `json:"type,omitempty"`
+	Service  string            `json:"service,omitempty"`
+	Region   string            `json:"region,omitempty"`
+	Account  string            `json:"account,omitempty"`
+	Tags     map[string]string `json:"tags,omitempty"`
+	Origin   Origin            `json:"origin"`
 }
 
 // Key is the canonical identity used for diffing. ARN when available,

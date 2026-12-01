@@ -23,7 +23,7 @@ builds:
       - goos: windows
         goarch: arm64
     ldflags:
-      - -s -w
+      - -s -w -X drifthound/internal/cli.version={{ .Version }}
 
 archives:
   - id: drifthound

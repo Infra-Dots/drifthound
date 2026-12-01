@@ -98,8 +98,33 @@ JSON output for CI checks:
 
 ```bash
 ./drifthound scan --tfstate ./terraform.tfstate --use-explorer --json \
-  | jq '.drift | length'
+  | jq '.summary.drift'
 ```
+
+The JSON is a versioned report envelope (`schema_version: "1"`):
+
+```json
+{
+  "schema_version": "1",
+  "scanned_at": "2026-12-01T02:00:00Z",
+  "providers": ["aws"],
+  "states": [{"name": "acme/networking", "accounts": ["123456789012"], "regions": ["eu-central-1"]}],
+  "summary": {"drift": 17, "unscoped": 4, "ghost": 1, "unverifiable": 12, "states": 1, "cloud_resources": 1431},
+  "drift": [{"provider": "aws", "arn": "arn:aws:s3:::orphan", "type": "AWS::S3::Bucket", "service": "s3", "region": "eu-central-1", "account": "123456789012", "origin": "cloud"}],
+  "unscoped": [],
+  "ghost": [],
+  "errors": [{"source": "aws", "code": "no_aggregator_index", "message": "…", "remediation": "…"}]
+}
+```
+
+Buckets are sorted by resource key, empty buckets are `[]`, never `null`.
+`unverifiable` counts state resources without an `arn` attribute (e.g.
+`aws_route_table_association`) — they can never match a Resource Explorer ARN,
+so they are counted instead of being reported as false ghosts. Provider-side
+problems (Resource Explorer not enabled, missing permissions) come back in
+`errors[]` with a machine `code` and a `remediation`, and the exit code is
+non-zero. The scan probes the provider *before* downloading any state, so a
+disabled inventory API fails in seconds.
 
 Run `./drifthound scan --help` for the full flag list.
 

@@ -1,0 +1,107 @@
+package scan
+
+import (
+	"errors"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/aws/smithy-go"
+
+	"drifthound/internal/collector/cloud/explorer"
+	"drifthound/internal/resource"
+)
+
+// SchemaVersion identifies the report envelope; bump on breaking changes.
+const SchemaVersion = "1"
+
+// Error codes consumers (CLI, idp) switch on.
+const (
+	CodeInventoryAPIDisabled    = "inventory_api_disabled"
+	CodeNoAggregatorIndex       = "no_aggregator_index"
+	CodeInsufficientPermissions = "insufficient_permissions"
+	CodeSourceFailed            = "source_failed"
+)
+
+// Report is the structured scan result, stable across CLI and HTTP consumers.
+type Report struct {
+	SchemaVersion string              `json:"schema_version"`
+	ScannedAt     time.Time           `json:"scanned_at"`
+	Providers     []string            `json:"providers"`
+	States        []StateInfo         `json:"states"`
+	Summary       Summary             `json:"summary"`
+	Drift         []resource.Resource `json:"drift"`
+	Unscoped      []resource.Resource `json:"unscoped"`
+	Ghost         []resource.Resource `json:"ghost"`
+	Errors        []Error             `json:"errors"`
+}
+
+// StateInfo records each loaded state and the scope it claims.
+type StateInfo struct {
+	Name     string   `json:"name"`
+	Accounts []string `json:"accounts"`
+	Regions  []string `json:"regions"`
+}
+
+type Summary struct {
+	Drift          int `json:"drift"`
+	Unscoped       int `json:"unscoped"`
+	Ghost          int `json:"ghost"`
+	Unverifiable   int `json:"unverifiable"`
+	States         int `json:"states"`
+	CloudResources int `json:"cloud_resources"`
+}
+
+// Error is a per-provider or per-source failure carried as data, with a
+// human remediation (enable URL / CLI one-liner) rendered verbatim by callers.
+type Error struct {
+	Source      string `json:"source"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+func newReport() *Report {
+	return &Report{
+		SchemaVersion: SchemaVersion,
+		ScannedAt:     time.Now().UTC(),
+		Providers:     []string{resource.ProviderAWS},
+		States:        []StateInfo{},
+		Drift:         []resource.Resource{},
+		Unscoped:      []resource.Resource{},
+		Ghost:         []resource.Resource{},
+		Errors:        []Error{},
+	}
+}
+
+// finalize makes the report deterministic and fills the bucket counts.
+func (r *Report) finalize() {
+	sortResources(r.Drift)
+	sortResources(r.Unscoped)
+	sortResources(r.Ghost)
+	sort.Slice(r.States, func(i, j int) bool { return r.States[i].Name < r.States[j].Name })
+	r.Summary.Drift = len(r.Drift)
+	r.Summary.Unscoped = len(r.Unscoped)
+	r.Summary.Ghost = len(r.Ghost)
+	r.Summary.States = len(r.States)
+}
+
+func sortResources(rs []resource.Resource) {
+	sort.Slice(rs, func(i, j int) bool { return rs[i].Key() < rs[j].Key() })
+}
+
+// classifyAWS maps an AWS-side failure to a report error with remediation.
+func classifyAWS(err error) Error {
+	e := Error{Source: resource.ProviderAWS, Code: CodeSourceFailed, Message: err.Error()}
+	if errors.Is(err, explorer.ErrNoAggregatorIndex) || errors.Is(err, explorer.ErrNoDefaultView) {
+		e.Code = CodeNoAggregatorIndex
+		e.Remediation = "enable Resource Explorer with multi-region aggregation (aws resource-explorer-2 create-index, then create a default aggregator view), or pass an existing view with --explorer-view"
+		return e
+	}
+	var ae smithy.APIError
+	if errors.As(err, &ae) && strings.Contains(ae.ErrorCode(), "AccessDenied") {
+		e.Code = CodeInsufficientPermissions
+		e.Remediation = "grant the scanning credentials the AWSResourceExplorerReadOnlyAccess managed policy"
+	}
+	return e
+}
