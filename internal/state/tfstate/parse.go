@@ -53,8 +53,9 @@ func isAWS(provider string) bool {
 
 func toResource(tfType string, attrs map[string]any) resource.Resource {
 	r := resource.Resource{
-		Type:   tfType,
-		Origin: resource.OriginCode,
+		Provider: resource.ProviderAWS,
+		Type:     tfType,
+		Origin:   resource.OriginCode,
 	}
 	if v, ok := attrs["arn"].(string); ok {
 		r.ARN = v
