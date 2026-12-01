@@ -1,5 +1,5 @@
 // Package scan holds the orchestration shared by the CLI and (later) the HTTP
-// server: probe the cloud provider first, then load states, then diff.
+// server: probe the cloud providers first, then load states, then diff.
 package scan
 
 import (
@@ -10,9 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-
 	"drifthound/internal/awsclient"
+	"drifthound/internal/collector/cloud/azgraph"
 	"drifthound/internal/collector/cloud/explorer"
 	"drifthound/internal/diff"
 	"drifthound/internal/resource"
@@ -25,6 +24,12 @@ import (
 )
 
 type Options struct {
+	// Providers lists the clouds to enumerate (aws, azure). UseExplorer is the
+	// historical shorthand for including aws. Empty means no cloud side: the
+	// diff then lists every state resource as a ghost.
+	Providers   []string
+	UseExplorer bool
+
 	Globs     []string
 	S3URIs    []string
 	AWSRegion string
@@ -44,46 +49,69 @@ type Options struct {
 	Regions         []string
 	Accounts        []string
 	ExcludeServices []string
-	UseExplorer     bool
 	ExplorerView    string
 
 	Logf   func(format string, args ...any)
 	Debugf func(format string, args ...any)
 }
 
+// collector is what every cloud provider's enumerator implements.
+type collector interface {
+	Probe(ctx context.Context) error
+	Enumerate(ctx context.Context) (<-chan resource.Resource, <-chan error)
+}
+
+type providerRun struct {
+	name     string
+	coll     collector
+	classify func(error) Error
+}
+
 // Scan runs probe → load states → enumerate → diff. Provider-side failures
-// (API not enabled, missing permissions) come back as Report.Errors with
-// remediations; infrastructure failures (bad flags, unreadable state) error.
+// (API not enabled, missing credentials or permissions) come back as
+// Report.Errors with remediations; infrastructure failures (bad flags,
+// unreadable state) error.
 func Scan(ctx context.Context, o Options) (*Report, error) {
 	logf := o.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	rep := newReport()
 
-	// Resource Explorer's own resources (indexes, views) can never live in
-	// Terraform code — exclude them unconditionally so they don't pollute the
-	// unscoped bucket whenever UseExplorer is on.
+	requested, err := normalizeProviders(o.Providers, o.UseExplorer)
+	if err != nil {
+		return nil, err
+	}
+	rep := newReport(requested)
+
+	// parseSet is which providers' state resources take part in the diff. With
+	// no cloud side at all, keep the historical aws ghost-listing behaviour.
+	parseSet := map[string]bool{}
+	for _, p := range requested {
+		parseSet[p] = true
+	}
+	if len(requested) == 0 {
+		parseSet[resource.ProviderAWS] = true
+	}
+
 	exclude := append(append([]string{}, o.ExcludeServices...), "resource-explorer-2")
 
-	// Step 1: enablement probe, before any state download.
-	var coll *explorer.Collector
-	var awsCfg aws.Config
-	if o.UseExplorer {
-		var err error
-		awsCfg, err = awsclient.LoadDefault(ctx, o.AWSRegion)
+	// Step 1: build + probe each provider before any state download.
+	var active []providerRun
+	for _, p := range requested {
+		run, err := buildCollector(ctx, p, o, exclude)
+		if err == nil {
+			err = run.coll.Probe(ctx)
+		}
 		if err != nil {
-			return nil, err
+			rep.Errors = append(rep.Errors, run.classify(err))
+			delete(parseSet, p)
+			continue
 		}
-		coll = explorer.New()
-		coll.ViewARN = o.ExplorerView
-		coll.Regions = o.Regions
-		coll.ExcludeServices = exclude
-		if err := coll.Probe(ctx, awsCfg); err != nil {
-			rep.Errors = append(rep.Errors, classifyAWS(err))
-			rep.finalize()
-			return rep, nil
-		}
+		active = append(active, run)
+	}
+	if len(requested) > 0 && len(active) == 0 {
+		rep.finalize()
+		return rep, nil
 	}
 
 	// Step 2: states.
@@ -91,30 +119,37 @@ func Scan(ctx context.Context, o Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	states, unverifiable, err := loadStates(ctx, sources, o.Accounts, o.Regions)
+	states, unverifiable, err := loadStates(ctx, sources, o.Accounts, o.Regions, parseSet)
 	if err != nil {
 		return nil, err
 	}
 	rep.Summary.Unverifiable = unverifiable
+
+	// Step 3: enumerate. A provider failing mid-enumeration is dropped from
+	// both sides of the diff — a partial cloud side would fake ghosts.
+	var cloudRes []resource.Resource
+	failed := map[string]bool{}
+	for _, run := range active {
+		res, err := collect(ctx, run.coll)
+		if err != nil {
+			rep.Errors = append(rep.Errors, run.classify(err))
+			failed[run.name] = true
+			continue
+		}
+		cloudRes = append(cloudRes, res...)
+	}
+	if len(failed) > 0 {
+		for i := range states {
+			states[i].Resources = dropProviders(states[i].Resources, failed)
+		}
+	}
+
 	for _, st := range states {
 		rep.States = append(rep.States, StateInfo{
 			Name:     st.Name,
 			Accounts: sorted(st.Scope.Accounts),
 			Regions:  sorted(st.Scope.Regions),
 		})
-	}
-
-	// Step 3: enumerate + diff.
-	var cloudRes []resource.Resource
-	if coll != nil {
-		cloudRes, err = collect(ctx, coll, awsCfg)
-		if err != nil {
-			// No cloud side: computing the diff would report every tracked
-			// resource as a ghost, so return states + the error instead.
-			rep.Errors = append(rep.Errors, classifyAWS(err))
-			rep.finalize()
-			return rep, nil
-		}
 	}
 
 	excludeSet := make(map[string]struct{}, len(exclude))
@@ -133,6 +168,79 @@ func Scan(ctx context.Context, o Options) (*Report, error) {
 	rep.Summary.CloudResources = len(cloudRes)
 	rep.finalize()
 	return rep, nil
+}
+
+func normalizeProviders(list []string, useExplorer bool) ([]string, error) {
+	set := map[string]bool{}
+	for _, p := range list {
+		p = strings.ToLower(strings.TrimSpace(p))
+		switch p {
+		case resource.ProviderAWS, resource.ProviderAzure:
+			set[p] = true
+		case "":
+		default:
+			return nil, fmt.Errorf("unknown provider %q (supported: aws, azure)", p)
+		}
+	}
+	if useExplorer {
+		set[resource.ProviderAWS] = true
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func buildCollector(ctx context.Context, provider string, o Options, exclude []string) (providerRun, error) {
+	switch provider {
+	case resource.ProviderAWS:
+		run := providerRun{name: provider, classify: classifyAWS}
+		cfg, err := awsclient.LoadDefault(ctx, o.AWSRegion)
+		if err != nil {
+			return run, err
+		}
+		coll := explorer.New(cfg)
+		coll.ViewARN = o.ExplorerView
+		coll.Regions = o.Regions
+		coll.ExcludeServices = exclude
+		run.coll = coll
+		return run, nil
+	case resource.ProviderAzure:
+		run := providerRun{name: provider, classify: classifyAzure}
+		cred, err := azgraph.Credential()
+		if err != nil {
+			return run, err
+		}
+		coll := azgraph.New(cred)
+		coll.Subscriptions = azureSubscriptions(o.Accounts)
+		run.coll = coll
+		return run, nil
+	}
+	return providerRun{name: provider, classify: classifyAWS}, fmt.Errorf("no collector for provider %q", provider)
+}
+
+// azureSubscriptions keeps only UUID-shaped entries of --accounts, so a mixed
+// aws+azure scan doesn't send 12-digit AWS account IDs to Resource Graph.
+func azureSubscriptions(accounts []string) []string {
+	var out []string
+	for _, a := range accounts {
+		if len(a) == 36 && strings.Count(a, "-") == 4 {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func dropProviders(rs []resource.Resource, drop map[string]bool) []resource.Resource {
+	out := rs[:0]
+	for _, r := range rs {
+		if !drop[r.Provider] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // buildStateSources constructs every configured state source. AWS config is
@@ -207,8 +315,8 @@ func buildStateSources(ctx context.Context, o Options, logf func(format string, 
 	return sources, nil
 }
 
-func collect(ctx context.Context, coll *explorer.Collector, cfg aws.Config) ([]resource.Resource, error) {
-	resCh, errCh := coll.Enumerate(ctx, cfg)
+func collect(ctx context.Context, coll collector) ([]resource.Resource, error) {
+	resCh, errCh := coll.Enumerate(ctx)
 	var out []resource.Resource
 	for r := range resCh {
 		out = append(out, r)
@@ -221,11 +329,12 @@ func collect(ctx context.Context, coll *explorer.Collector, cfg aws.Config) ([]r
 	return out, nil
 }
 
-// loadStates parses every discovered state, resolves each one's scope, and
-// strips state resources without an ARN: they can never match a Resource
-// Explorer ARN, so keeping them would report them as ghosts forever. They are
-// returned as a count instead.
-func loadStates(ctx context.Context, sources []state.Source, accounts, regions []string) ([]diff.ScopedState, int, error) {
+// loadStates parses every discovered state, keeps only the providers in
+// parseSet, resolves each state's scope, and strips resources without key
+// material (no ARN on aws, no id on azure): they can never match a cloud-side
+// key, so keeping them would report them as ghosts forever. They are returned
+// as a count instead.
+func loadStates(ctx context.Context, sources []state.Source, accounts, regions []string, parseSet map[string]bool) ([]diff.ScopedState, int, error) {
 	var out []diff.ScopedState
 	unverifiable := 0
 	for _, src := range sources {
@@ -248,15 +357,18 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 				return nil, 0, fmt.Errorf("parse %s: %w", ref.Name, err)
 			}
 
-			verifiable := resources[:0]
+			kept := resources[:0]
 			for _, r := range resources {
-				if r.ARN == "" {
+				if !parseSet[r.Provider] {
+					continue
+				}
+				if keyless(r) {
 					unverifiable++
 					continue
 				}
-				verifiable = append(verifiable, r)
+				kept = append(kept, r)
 			}
-			resources = verifiable
+			resources = kept
 
 			sc := ref.Scope
 			if len(accounts) > 0 {
@@ -283,6 +395,13 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 		}
 	}
 	return out, unverifiable, nil
+}
+
+func keyless(r resource.Resource) bool {
+	if r.Provider == resource.ProviderAzure {
+		return r.ID == ""
+	}
+	return r.ARN == ""
 }
 
 func inferScope(rs []resource.Resource) state.Scope {

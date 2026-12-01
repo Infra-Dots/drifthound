@@ -1,10 +1,10 @@
 # drifthound
 
-Detects AWS resources that aren't tracked by your Terraform code.
+Detects cloud resources — AWS and Azure — that aren't tracked by your Terraform code.
 
 ## Why
 
-Most drift tools take a state file and report which **fields** of a resource changed since the last apply. drifthound answers a different question: **what's in your AWS account that no Terraform state file owns?**
+Most drift tools take a state file and report which **fields** of a resource changed since the last apply. drifthound answers a different question: **what's in your cloud account that no Terraform state file owns?**
 
 It's built to handle the realistic case where infrastructure is split across many state files (per-environment, per-layer, per-team, Terragrunt module trees) and uses each state's scope — the accounts and regions it claims — to separate real drift from resources that simply aren't in scope for any state.
 
@@ -22,7 +22,7 @@ This three-bucket model is the main reason for drifthound's existence — graphi
 
 ## Status
 
-Alpha. End-to-end working: local-glob, S3, Terraform Cloud / Enterprise, and InfraDots state sources, Terraform state parsing, AWS Resource Explorer cloud collector, scope-aware diff. Terragrunt is not implemented yet.
+Alpha. End-to-end working: local-glob, S3, Terraform Cloud / Enterprise, and InfraDots state sources, Terraform state parsing (aws + azurerm providers), AWS Resource Explorer and Azure Resource Graph cloud collectors, scope-aware diff. GCP and Terragrunt are not implemented yet.
 
 ## Install
 
@@ -93,6 +93,30 @@ export IDP_TOKEN=...   # or pass --idp-token
 ```
 
 For self-hosted InfraDots, override `--idp-host <host>` (defaults to `app.infradots.com`). Workspaces without a current state version are logged and skipped rather than failing the scan.
+
+### Azure
+
+`--providers azure` enumerates via Azure Resource Graph (always enabled on a
+subscription; the credentials only need the **Reader** role). Credentials come
+from the environment: `AZURE_TENANT_ID`/`AZURE_CLIENT_ID`/`AZURE_CLIENT_SECRET`,
+Terraform's `ARM_*` equivalents, or the SDK default chain (`az login`, managed
+identity). Matching keys on the ARM resource ID, case-insensitively — the
+Terraform `azurerm` state `id` is the same identifier Resource Graph returns.
+
+```bash
+export ARM_TENANT_ID=... ARM_CLIENT_ID=... ARM_CLIENT_SECRET=...
+./drifthound scan \
+  --tfstate "./envs/*/terraform.tfstate" \
+  --providers azure \
+  --accounts 00000000-0000-0000-0000-000000000000   # subscription IDs (optional)
+```
+
+`--providers aws,azure` scans both in one run; `--use-explorer` is shorthand
+for including `aws`. With `--accounts`, 36-char UUID entries go to Azure as
+subscription filters and 12-digit entries stay AWS account IDs. Azure caveat:
+Resource Graph indexes top-level (and some child) resource types, so state-only
+child resources such as subnets can appear as false `ghost` entries — trust the
+`drift` bucket, treat azure ghosts as best-effort.
 
 JSON output for CI checks:
 

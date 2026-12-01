@@ -10,7 +10,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/resourceexplorer2"
 	"github.com/aws/aws-sdk-go-v2/service/resourceexplorer2/types"
 
-	"drifthound/internal/collector/cloud"
 	"drifthound/internal/resource"
 )
 
@@ -31,6 +30,7 @@ type Collector struct {
 	// skipped. The client region is taken from the ARN.
 	ViewARN string
 
+	cfg     aws.Config
 	client  *resourceexplorer2.Client
 	viewARN string
 
@@ -42,13 +42,13 @@ type Collector struct {
 	ExcludeServices []string
 }
 
-func New() *Collector { return &Collector{} }
+func New(cfg aws.Config) *Collector { return &Collector{cfg: cfg} }
 
 // Probe checks that Resource Explorer is usable (aggregator index + view
 // resolvable) before any state download, and caches the resolved client so a
 // following Enumerate doesn't repeat the lookups.
-func (c *Collector) Probe(ctx context.Context, cfg aws.Config) error {
-	client, viewARN, err := c.resolve(ctx, cfg)
+func (c *Collector) Probe(ctx context.Context) error {
+	client, viewARN, err := c.resolve(ctx, c.cfg)
 	if err != nil {
 		return err
 	}
@@ -56,24 +56,21 @@ func (c *Collector) Probe(ctx context.Context, cfg aws.Config) error {
 	return nil
 }
 
-func (c *Collector) Name() string       { return "resource-explorer" }
-func (c *Collector) Scope() cloud.Scope { return cloud.ScopeRegional }
-
-func (c *Collector) Enumerate(ctx context.Context, cfg aws.Config) (<-chan resource.Resource, <-chan error) {
+func (c *Collector) Enumerate(ctx context.Context) (<-chan resource.Resource, <-chan error) {
 	out := make(chan resource.Resource)
 	errs := make(chan error, 1)
-	go c.run(ctx, cfg, out, errs)
+	go c.run(ctx, out, errs)
 	return out, errs
 }
 
-func (c *Collector) run(ctx context.Context, cfg aws.Config, out chan<- resource.Resource, errs chan<- error) {
+func (c *Collector) run(ctx context.Context, out chan<- resource.Resource, errs chan<- error) {
 	defer close(out)
 	defer close(errs)
 
 	client, viewARN := c.client, c.viewARN
 	if client == nil {
 		var err error
-		client, viewARN, err = c.resolve(ctx, cfg)
+		client, viewARN, err = c.resolve(ctx, c.cfg)
 		if err != nil {
 			errs <- err
 			return

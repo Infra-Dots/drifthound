@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/aws/smithy-go"
 
 	"drifthound/internal/collector/cloud/explorer"
@@ -61,11 +62,15 @@ type Error struct {
 	Remediation string `json:"remediation,omitempty"`
 }
 
-func newReport() *Report {
+func newReport(providers []string) *Report {
+	if len(providers) == 0 {
+		// No cloud side: the diff still parses aws state (historical behaviour).
+		providers = []string{resource.ProviderAWS}
+	}
 	return &Report{
 		SchemaVersion: SchemaVersion,
 		ScannedAt:     time.Now().UTC(),
-		Providers:     []string{resource.ProviderAWS},
+		Providers:     providers,
 		States:        []StateInfo{},
 		Drift:         []resource.Resource{},
 		Unscoped:      []resource.Resource{},
@@ -102,6 +107,18 @@ func classifyAWS(err error) Error {
 	if errors.As(err, &ae) && strings.Contains(ae.ErrorCode(), "AccessDenied") {
 		e.Code = CodeInsufficientPermissions
 		e.Remediation = "grant the scanning credentials the AWSResourceExplorerReadOnlyAccess managed policy"
+	}
+	return e
+}
+
+// classifyAzure maps an Azure-side failure to a report error with remediation.
+// Resource Graph is always enabled; the real failure mode is missing RBAC.
+func classifyAzure(err error) Error {
+	e := Error{Source: resource.ProviderAzure, Code: CodeSourceFailed, Message: err.Error()}
+	var re *azcore.ResponseError
+	if errors.As(err, &re) && (re.StatusCode == 401 || re.StatusCode == 403) {
+		e.Code = CodeInsufficientPermissions
+		e.Remediation = "grant the scanning credentials the Reader role: az role assignment create --assignee <client-id> --role Reader --scope /subscriptions/<subscription-id>"
 	}
 	return e
 }
