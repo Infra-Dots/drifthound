@@ -233,3 +233,19 @@ go test ./...
 go build ./...
 ```
 
+Integration tests run the real AWS path (Resource Explorer probe + Search +
+diff) against [floci](https://floci.io) and the real Azure path (Resource
+Graph probe + query + diff) against [floci-az](https://floci.io/floci-az/),
+gated behind the `integration` build tag. CI runs them as a per-cloud matrix,
+each with its emulator as a service container:
+
+```bash
+docker run -d -p 4566:4566 floci/floci:2.6.0      # AWS
+docker run -d -p 4577:4577 floci/floci-az:0.18.0  # Azure
+go test -tags integration -run Floci ./internal/scan
+```
+
+Setting `ARM_ENDPOINT` points the Azure collector at a non-public ARM endpoint
+(the emulator, a private cloud) with a static bearer credential. GCP has no
+integration tier: floci-gcp does not emulate Cloud Asset Inventory.
+

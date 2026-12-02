@@ -6,8 +6,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
@@ -22,6 +26,10 @@ type Collector struct {
 	// searches every subscription the credential can read.
 	Subscriptions []string
 
+	// Endpoint points the client at a non-public ARM endpoint (an emulator, a
+	// private cloud), usually from the ARM_ENDPOINT env. Empty = public Azure.
+	Endpoint string
+
 	cred   azcore.TokenCredential
 	client *armresourcegraph.Client
 }
@@ -33,6 +41,11 @@ func New(cred azcore.TokenCredential) *Collector { return &Collector{cred: cred}
 // convention, what InfraDots stores) — else the SDK default chain (az CLI,
 // managed identity, …).
 func Credential() (azcore.TokenCredential, error) {
+	if os.Getenv("ARM_ENDPOINT") != "" {
+		// A non-public endpoint can't mint real Entra tokens; emulators accept
+		// any bearer token.
+		return staticCredential{}, nil
+	}
 	tenant := envFirst("AZURE_TENANT_ID", "ARM_TENANT_ID")
 	client := envFirst("AZURE_CLIENT_ID", "ARM_CLIENT_ID")
 	secret := envFirst("AZURE_CLIENT_SECRET", "ARM_CLIENT_SECRET")
@@ -54,7 +67,7 @@ func envFirst(names ...string) string {
 // Probe runs a one-row query so a credential or permission problem (Resource
 // Graph needs the Reader role) surfaces before any state download.
 func (c *Collector) Probe(ctx context.Context) error {
-	client, err := armresourcegraph.NewClient(c.cred, nil)
+	client, err := c.newClient()
 	if err != nil {
 		return err
 	}
@@ -80,7 +93,7 @@ func (c *Collector) run(ctx context.Context, out chan<- resource.Resource, errs 
 	client := c.client
 	if client == nil {
 		var err error
-		client, err = armresourcegraph.NewClient(c.cred, nil)
+		client, err = c.newClient()
 		if err != nil {
 			errs <- err
 			return
@@ -112,6 +125,27 @@ func (c *Collector) run(ctx context.Context, out chan<- resource.Resource, errs 
 		}
 		skipToken = resp.SkipToken
 	}
+}
+
+func (c *Collector) newClient() (*armresourcegraph.Client, error) {
+	var opts *arm.ClientOptions
+	if c.Endpoint != "" {
+		opts = &arm.ClientOptions{ClientOptions: azcore.ClientOptions{
+			InsecureAllowCredentialWithHTTP: true,
+			Cloud: cloud.Configuration{
+				Services: map[cloud.ServiceName]cloud.ServiceConfiguration{
+					cloud.ResourceManager: {Endpoint: c.Endpoint, Audience: c.Endpoint},
+				},
+			},
+		}}
+	}
+	return armresourcegraph.NewClient(c.cred, opts)
+}
+
+type staticCredential struct{}
+
+func (staticCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "drifthound", ExpiresOn: time.Now().Add(time.Hour)}, nil
 }
 
 func (c *Collector) request(q string, skipToken *string) armresourcegraph.QueryRequest {
