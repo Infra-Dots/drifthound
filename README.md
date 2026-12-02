@@ -1,6 +1,6 @@
 # drifthound
 
-Detects cloud resources — AWS and Azure — that aren't tracked by your Terraform code.
+Detects cloud resources — AWS, Azure and Google Cloud — that aren't tracked by your Terraform code.
 
 ## Why
 
@@ -22,7 +22,7 @@ This three-bucket model is the main reason for drifthound's existence — graphi
 
 ## Status
 
-Alpha. End-to-end working: local-glob, S3, Terraform Cloud / Enterprise, and InfraDots state sources, Terraform state parsing (aws + azurerm providers), AWS Resource Explorer and Azure Resource Graph cloud collectors, scope-aware diff. GCP and Terragrunt are not implemented yet.
+Alpha. End-to-end working: local-glob, S3, Terraform Cloud / Enterprise, and InfraDots state sources, Terraform state parsing (aws + azurerm + google providers), AWS Resource Explorer, Azure Resource Graph and GCP Cloud Asset Inventory cloud collectors, scope-aware diff. Terragrunt is not implemented yet.
 
 ## Install
 
@@ -111,12 +111,39 @@ export ARM_TENANT_ID=... ARM_CLIENT_ID=... ARM_CLIENT_SECRET=...
   --accounts 00000000-0000-0000-0000-000000000000   # subscription IDs (optional)
 ```
 
-`--providers aws,azure` scans both in one run; `--use-explorer` is shorthand
-for including `aws`. With `--accounts`, 36-char UUID entries go to Azure as
-subscription filters and 12-digit entries stay AWS account IDs. Azure caveat:
-Resource Graph indexes top-level (and some child) resource types, so state-only
-child resources such as subnets can appear as false `ghost` entries — trust the
-`drift` bucket, treat azure ghosts as best-effort.
+`--providers aws,azure,gcp` scans several clouds in one run; `--use-explorer`
+is shorthand for including `aws`. With `--accounts`, 36-char UUID entries go to
+Azure as subscription filters, 12-digit entries stay AWS account IDs, and
+everything else is a GCP project ID. Azure caveat: Resource Graph indexes
+top-level (and some child) resource types, so state-only child resources such
+as subnets can appear as false `ghost` entries — trust the `drift` bucket,
+treat azure ghosts as best-effort.
+
+### Google Cloud
+
+`--providers gcp` enumerates via Cloud Asset Inventory `SearchAllResources`.
+The Cloud Asset API must be enabled on the project
+(`gcloud services enable cloudasset.googleapis.com` — a disabled API comes back
+as an `inventory_api_disabled` error with Google's own activation URL) and the
+credentials need `roles/cloudasset.viewer`. Credentials are Application Default
+Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default
+login`, or the metadata server. Projects come from `--accounts`; with none, the
+`GOOGLE_PROJECT` / `GOOGLE_CLOUD_PROJECT` env vars or the service account's own
+project are used.
+
+```bash
+export GOOGLE_APPLICATION_CREDENTIALS=./sa.json
+./drifthound scan \
+  --tfstate "./envs/*/terraform.tfstate" \
+  --providers gcp \
+  --accounts my-project-id
+```
+
+Matching keys on the Cloud Asset path (`projects/p/zones/z/instances/i`), which
+the terraform `google` provider usually uses as its `id`; legacy self-link URLs
+are normalized and storage buckets are mapped to their asset path. State
+resources whose id is not an asset path (IAM members, project services, …) are
+counted `unverifiable` rather than reported as false ghosts.
 
 JSON output for CI checks:
 

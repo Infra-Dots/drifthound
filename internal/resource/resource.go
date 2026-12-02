@@ -12,6 +12,7 @@ const (
 const (
 	ProviderAWS   = "aws"
 	ProviderAzure = "azure"
+	ProviderGCP   = "gcp"
 )
 
 type Resource struct {
@@ -29,11 +30,15 @@ type Resource struct {
 // Key is the canonical identity used for diffing. AWS keys on the ARN; Azure
 // on the ARM resource ID, lowercased because ARM IDs are case-insensitive and
 // segment casing ("resourceGroups" vs "resourcegroups") varies between the
-// Resource Graph and Terraform state. Provider key spaces are structurally
-// disjoint ("arn:" vs "/subscriptions/").
+// Resource Graph and Terraform state; GCP on the asset path (case-sensitive).
+// Provider key spaces are structurally disjoint ("arn:" vs "/subscriptions/"
+// vs "projects/").
 func (r Resource) Key() string {
 	if r.Provider == ProviderAzure {
 		return strings.ToLower(r.ID)
+	}
+	if r.Provider == ProviderGCP {
+		return r.ID
 	}
 	if r.ARN != "" {
 		return r.ARN

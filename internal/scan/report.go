@@ -8,6 +8,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/aws/smithy-go"
+	"google.golang.org/api/googleapi"
 
 	"drifthound/internal/collector/cloud/explorer"
 	"drifthound/internal/resource"
@@ -119,6 +120,35 @@ func classifyAzure(err error) Error {
 	if errors.As(err, &re) && (re.StatusCode == 401 || re.StatusCode == 403) {
 		e.Code = CodeInsufficientPermissions
 		e.Remediation = "grant the scanning credentials the Reader role: az role assignment create --assignee <client-id> --role Reader --scope /subscriptions/<subscription-id>"
+	}
+	return e
+}
+
+// classifyGCP maps a GCP-side failure. A disabled Cloud Asset API comes back
+// as a 403 carrying a SERVICE_DISABLED ErrorInfo with Google's activation URL.
+func classifyGCP(err error) Error {
+	e := Error{Source: resource.ProviderGCP, Code: CodeSourceFailed, Message: err.Error()}
+	var ge *googleapi.Error
+	if !errors.As(err, &ge) {
+		return e
+	}
+	for _, d := range ge.Details {
+		m, ok := d.(map[string]any)
+		if !ok || m["reason"] != "SERVICE_DISABLED" {
+			continue
+		}
+		e.Code = CodeInventoryAPIDisabled
+		e.Remediation = "enable the Cloud Asset API: gcloud services enable cloudasset.googleapis.com"
+		if md, ok := m["metadata"].(map[string]any); ok {
+			if url, _ := md["activationUrl"].(string); url != "" {
+				e.Remediation = "enable the Cloud Asset API: " + url
+			}
+		}
+		return e
+	}
+	if ge.Code == 401 || ge.Code == 403 {
+		e.Code = CodeInsufficientPermissions
+		e.Remediation = "grant the scanning credentials roles/cloudasset.viewer on the project"
 	}
 	return e
 }

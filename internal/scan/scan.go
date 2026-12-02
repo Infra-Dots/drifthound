@@ -13,6 +13,7 @@ import (
 	"drifthound/internal/awsclient"
 	"drifthound/internal/collector/cloud/azgraph"
 	"drifthound/internal/collector/cloud/explorer"
+	"drifthound/internal/collector/cloud/gcpasset"
 	"drifthound/internal/diff"
 	"drifthound/internal/resource"
 	"drifthound/internal/state"
@@ -24,7 +25,7 @@ import (
 )
 
 type Options struct {
-	// Providers lists the clouds to enumerate (aws, azure). UseExplorer is the
+	// Providers lists the clouds to enumerate (aws, azure, gcp). UseExplorer is the
 	// historical shorthand for including aws. Empty means no cloud side: the
 	// diff then lists every state resource as a ghost.
 	Providers   []string
@@ -175,11 +176,11 @@ func normalizeProviders(list []string, useExplorer bool) ([]string, error) {
 	for _, p := range list {
 		p = strings.ToLower(strings.TrimSpace(p))
 		switch p {
-		case resource.ProviderAWS, resource.ProviderAzure:
+		case resource.ProviderAWS, resource.ProviderAzure, resource.ProviderGCP:
 			set[p] = true
 		case "":
 		default:
-			return nil, fmt.Errorf("unknown provider %q (supported: aws, azure)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: aws, azure, gcp)", p)
 		}
 	}
 	if useExplorer {
@@ -217,20 +218,56 @@ func buildCollector(ctx context.Context, provider string, o Options, exclude []s
 		coll.Subscriptions = azureSubscriptions(o.Accounts)
 		run.coll = coll
 		return run, nil
+	case resource.ProviderGCP:
+		run := providerRun{name: provider, classify: classifyGCP}
+		coll, err := gcpasset.New(ctx, gcpProjects(o.Accounts))
+		if err != nil {
+			return run, err
+		}
+		run.coll = coll
+		return run, nil
 	}
 	return providerRun{name: provider, classify: classifyAWS}, fmt.Errorf("no collector for provider %q", provider)
 }
 
 // azureSubscriptions keeps only UUID-shaped entries of --accounts, so a mixed
-// aws+azure scan doesn't send 12-digit AWS account IDs to Resource Graph.
+// multi-cloud scan doesn't send AWS account or GCP project IDs to Resource Graph.
 func azureSubscriptions(accounts []string) []string {
 	var out []string
 	for _, a := range accounts {
-		if len(a) == 36 && strings.Count(a, "-") == 4 {
+		if isAzureSubscription(a) {
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// gcpProjects keeps the --accounts entries that are neither 12-digit AWS
+// account IDs nor Azure subscription UUIDs.
+func gcpProjects(accounts []string) []string {
+	var out []string
+	for _, a := range accounts {
+		if !isAzureSubscription(a) && !isAWSAccountID(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func isAzureSubscription(a string) bool {
+	return len(a) == 36 && strings.Count(a, "-") == 4
+}
+
+func isAWSAccountID(a string) bool {
+	if len(a) != 12 {
+		return false
+	}
+	for _, c := range a {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func dropProviders(rs []resource.Resource, drop map[string]bool) []resource.Resource {
@@ -398,8 +435,15 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 }
 
 func keyless(r resource.Resource) bool {
-	if r.Provider == resource.ProviderAzure {
+	switch r.Provider {
+	case resource.ProviderAzure:
 		return r.ID == ""
+	case resource.ProviderGCP:
+		// Non-asset ids (IAM members, project services, …) never match an
+		// asset path, so they would be false ghosts.
+		return !strings.HasPrefix(r.ID, "projects/") &&
+			!strings.HasPrefix(r.ID, "organizations/") &&
+			!strings.HasPrefix(r.ID, "folders/")
 	}
 	return r.ARN == ""
 }

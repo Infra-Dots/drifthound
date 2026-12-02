@@ -70,7 +70,7 @@ func newScanCommand() *cobra.Command {
 	cmd.Flags().StringSliceVar(&o.Regions, "regions", nil, "AWS regions in scope")
 	cmd.Flags().StringSliceVar(&o.Accounts, "accounts", nil, "AWS account IDs in scope")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON instead of a table")
-	cmd.Flags().StringSliceVar(&o.Providers, "providers", nil, "cloud providers to enumerate: aws (Resource Explorer), azure (Resource Graph). Repeatable")
+	cmd.Flags().StringSliceVar(&o.Providers, "providers", nil, "cloud providers to enumerate: aws (Resource Explorer), azure (Resource Graph), gcp (Cloud Asset Inventory). Repeatable")
 	cmd.Flags().BoolVar(&o.UseExplorer, "use-explorer", false, "enumerate live AWS resources via Resource Explorer (shorthand for --providers aws)")
 	cmd.Flags().StringVar(&o.ExplorerView, "explorer-view", "", "Resource Explorer view ARN (auto-detected from the aggregator index if empty)")
 	cmd.Flags().BoolVar(&debug, "debug", false, "log every outgoing URL / S3 URI to stderr")

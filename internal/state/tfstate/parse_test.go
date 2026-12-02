@@ -20,7 +20,15 @@ const mixedState = `{
     },
     {
       "mode": "managed", "type": "google_storage_bucket", "name": "g", "provider": "provider[\"registry.terraform.io/hashicorp/google\"]",
-      "instances": [{"attributes": {"id": "gcs"}}]
+      "instances": [{"attributes": {"id": "my-bucket", "project": "my-proj", "location": "US"}}]
+    },
+    {
+      "mode": "managed", "type": "google_compute_instance", "name": "vm", "provider": "provider[\"registry.terraform.io/hashicorp/google\"]",
+      "instances": [{"attributes": {"id": "https://www.googleapis.com/compute/v1/projects/my-proj/zones/us-central1-a/instances/vm1", "zone": "us-central1-a"}}]
+    },
+    {
+      "mode": "managed", "type": "unsupported_thing", "name": "x", "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [{"attributes": {"id": "d"}}]
     },
     {
       "mode": "data", "type": "azurerm_client_config", "name": "me", "provider": "provider[\"registry.terraform.io/hashicorp/azurerm\"]",
@@ -34,11 +42,11 @@ func TestParseMultiProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// google is unknown, data mode skipped.
-	if len(rs) != 2 {
-		t.Fatalf("parsed %d resources, want 2: %+v", len(rs), rs)
+	// digitalocean is unknown, data mode skipped.
+	if len(rs) != 4 {
+		t.Fatalf("parsed %d resources, want 4: %+v", len(rs), rs)
 	}
-	aws, az := rs[0], rs[1]
+	aws, az, bucket, vm := rs[0], rs[1], rs[2], rs[3]
 	if aws.Provider != resource.ProviderAWS || aws.ARN != "arn:aws:s3:::demo" {
 		t.Errorf("aws = %+v", aws)
 	}
@@ -52,5 +60,20 @@ func TestParseMultiProvider(t *testing.T) {
 	want := "/subscriptions/0000-sub/resourcegroups/rg/providers/microsoft.storage/storageaccounts/acct"
 	if az.Key() != want {
 		t.Errorf("azure key = %q", az.Key())
+	}
+
+	// Storage bucket ids diverge from the asset path: the override maps them.
+	if bucket.Provider != resource.ProviderGCP || bucket.Key() != "projects/_/buckets/my-bucket" {
+		t.Errorf("bucket = %+v", bucket)
+	}
+	if bucket.Account != "my-proj" || bucket.Service != "storage" || bucket.Region != "us" {
+		t.Errorf("bucket scope = account %q service %q region %q", bucket.Account, bucket.Service, bucket.Region)
+	}
+	// A legacy self_link id is cut down to the asset path.
+	if vm.Key() != "projects/my-proj/zones/us-central1-a/instances/vm1" {
+		t.Errorf("vm key = %q", vm.Key())
+	}
+	if vm.Account != "my-proj" || vm.Service != "compute" || vm.Region != "us-central1-a" {
+		t.Errorf("vm scope = account %q service %q region %q", vm.Account, vm.Service, vm.Region)
 	}
 }
