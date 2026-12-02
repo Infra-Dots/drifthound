@@ -31,7 +31,10 @@ func New(ctx context.Context, projects []string, serviceAccountJSON string) (*Co
 	var creds *google.Credentials
 	var err error
 	if serviceAccountJSON != "" {
-		creds, err = google.CredentialsFromJSON(ctx, []byte(serviceAccountJSON), cloudasset.CloudPlatformScope)
+		// The JSON arrives in an API request body: accept only the
+		// service-account type, never other credential configurations.
+		creds, err = google.CredentialsFromJSONWithType(ctx, []byte(serviceAccountJSON),
+			google.ServiceAccount, cloudasset.CloudPlatformScope)
 	} else {
 		creds, err = google.FindDefaultCredentials(ctx, cloudasset.CloudPlatformScope)
 	}
