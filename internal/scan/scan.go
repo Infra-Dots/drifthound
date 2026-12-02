@@ -216,6 +216,7 @@ func buildCollector(ctx context.Context, provider string, o Options, exclude []s
 		}
 		coll := azgraph.New(cred)
 		coll.Subscriptions = azureSubscriptions(o.Accounts)
+		coll.Endpoint = os.Getenv("ARM_ENDPOINT")
 		run.coll = coll
 		return run, nil
 	case resource.ProviderGCP:

@@ -26,11 +26,24 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    name: integration (${{ matrix.cloud }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cloud: aws
+            image: floci/floci:2.6.0
+            port: 4566
+            test: TestFlociAWSScan
+          - cloud: azure
+            image: floci/floci-az:0.18.0
+            port: 4577
+            test: TestFlociAzureScan
     services:
       floci:
-        image: floci/floci:2.6.0
+        image: ${{ matrix.image }}
         ports:
-          - 4566:4566
+          - ${{ matrix.port }}:${{ matrix.port }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -41,8 +54,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Integration tests (floci AWS emulator)
-        run: go test -race -tags integration -run Floci -v ./internal/scan/
+      - name: Integration tests (floci ${{ matrix.cloud }} emulator)
+        run: go test -race -tags integration -run '^${{ matrix.test }}$' -v ./internal/scan/
 
   lint:
     runs-on: ubuntu-latest
