@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"google.golang.org/api/googleapi"
 
 	"drifthound/internal/collector/cloud/explorer"
+	"drifthound/internal/resource"
 )
 
 const stateFixture = `{
@@ -65,8 +67,8 @@ func TestScanReport(t *testing.T) {
 	if rep.Ghost[0].ARN != "arn:aws:iam::123456789012:role/aaa" || rep.Ghost[1].ARN != "arn:aws:s3:::zzz-bucket" {
 		t.Errorf("ghost order = %q, %q", rep.Ghost[0].ARN, rep.Ghost[1].ARN)
 	}
-	// The no-ARN aws resource is unverifiable, never a ghost. The google and
-	// data resources are skipped by the parser entirely.
+	// The no-ARN aws resource is unverifiable, never a ghost. The google
+	// resource is filtered out (gcp not enabled) and data mode is skipped.
 	if rep.Summary.Unverifiable != 1 {
 		t.Errorf("unverifiable = %d, want 1", rep.Summary.Unverifiable)
 	}
@@ -103,8 +105,8 @@ func TestNormalizeProviders(t *testing.T) {
 	if len(ps) != 2 || ps[0] != "aws" || ps[1] != "azure" {
 		t.Errorf("providers = %v", ps)
 	}
-	if _, err := normalizeProviders([]string{"gcp"}, false); err == nil {
-		t.Error("gcp accepted before its collector exists")
+	if _, err := normalizeProviders([]string{"digitalocean"}, false); err == nil {
+		t.Error("unknown provider accepted")
 	}
 }
 
@@ -134,6 +136,48 @@ func TestClassifyAzure(t *testing.T) {
 	e = classifyAzure(os.ErrDeadlineExceeded)
 	if e.Code != CodeSourceFailed {
 		t.Errorf("fallback = %+v", e)
+	}
+}
+
+func TestClassifyGCP(t *testing.T) {
+	disabled := &googleapi.Error{
+		Code:    403,
+		Message: "Cloud Asset API has not been used",
+		Details: []any{map[string]any{
+			"@type":    "type.googleapis.com/google.rpc.ErrorInfo",
+			"reason":   "SERVICE_DISABLED",
+			"metadata": map[string]any{"activationUrl": "https://console.developers.google.com/apis/api/cloudasset.googleapis.com/overview?project=p"},
+		}},
+	}
+	e := classifyGCP(disabled)
+	if e.Code != CodeInventoryAPIDisabled || !strings.Contains(e.Remediation, "console.developers.google.com") {
+		t.Errorf("service disabled = %+v", e)
+	}
+	e = classifyGCP(&googleapi.Error{Code: 403, Message: "forbidden"})
+	if e.Code != CodeInsufficientPermissions {
+		t.Errorf("403 = %+v", e)
+	}
+	e = classifyGCP(os.ErrDeadlineExceeded)
+	if e.Code != CodeSourceFailed {
+		t.Errorf("fallback = %+v", e)
+	}
+}
+
+func TestKeylessGCP(t *testing.T) {
+	iam := resource.Resource{Provider: resource.ProviderGCP, ID: "my-proj roles/viewer user:a@b.c"}
+	if !keyless(iam) {
+		t.Error("IAM member id should be unverifiable")
+	}
+	vm := resource.Resource{Provider: resource.ProviderGCP, ID: "projects/p/zones/z/instances/i"}
+	if keyless(vm) {
+		t.Error("asset path should be verifiable")
+	}
+}
+
+func TestGCPProjects(t *testing.T) {
+	got := gcpProjects([]string{"123456789012", "00000000-0000-0000-0000-000000000000", "my-proj"})
+	if len(got) != 1 || got[0] != "my-proj" {
+		t.Errorf("gcpProjects = %v", got)
 	}
 }
 
