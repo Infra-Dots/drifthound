@@ -34,7 +34,7 @@ func TestAuth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("auth %q: status %d, want 401", auth, resp.StatusCode)
 		}
@@ -44,7 +44,7 @@ func TestAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("healthz = %d", resp.StatusCode)
 	}
@@ -115,7 +115,7 @@ func post(t *testing.T, base, body string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("POST = %d", resp.StatusCode)
 	}
@@ -136,7 +136,7 @@ func get(t *testing.T, url string) (int, *entry) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var e entry
 	_ = json.NewDecoder(resp.Body).Decode(&e)
 	return resp.StatusCode, &e
