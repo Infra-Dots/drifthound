@@ -23,11 +23,21 @@ type Collector struct {
 	svc *cloudasset.Service
 }
 
-// New resolves Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS,
-// gcloud login, metadata server). With no explicit projects it falls back to
-// the terraform-convention env vars, then the credential's own project.
-func New(ctx context.Context, projects []string) (*Collector, error) {
-	creds, err := google.FindDefaultCredentials(ctx, cloudasset.CloudPlatformScope)
+// New builds the client from an explicit service-account JSON, or Application
+// Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, gcloud login, metadata
+// server). With no explicit projects it falls back to the terraform-convention
+// env vars, then the credential's own project.
+func New(ctx context.Context, projects []string, serviceAccountJSON string) (*Collector, error) {
+	var creds *google.Credentials
+	var err error
+	if serviceAccountJSON != "" {
+		// The JSON arrives in an API request body: accept only the
+		// service-account type, never other credential configurations.
+		creds, err = google.CredentialsFromJSONWithType(ctx, []byte(serviceAccountJSON),
+			google.ServiceAccount, cloudasset.CloudPlatformScope)
+	} else {
+		creds, err = google.FindDefaultCredentials(ctx, cloudasset.CloudPlatformScope)
+	}
 	if err != nil {
 		return nil, err
 	}

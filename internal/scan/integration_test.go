@@ -169,7 +169,7 @@ func armPut(t *testing.T, base, path, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("PUT %s: %d %s", path, resp.StatusCode, b)

@@ -13,5 +13,6 @@ func New() *cobra.Command {
 		Version:      version,
 	}
 	cmd.AddCommand(newScanCommand())
+	cmd.AddCommand(newServeCommand())
 	return cmd
 }
