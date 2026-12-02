@@ -36,19 +36,25 @@ type Collector struct {
 
 func New(cred azcore.TokenCredential) *Collector { return &Collector{cred: cred} }
 
-// Credential builds the Azure token credential: an explicit service principal
-// from env when complete — AZURE_* (SDK convention) or ARM_* (Terraform
-// convention, what InfraDots stores) — else the SDK default chain (az CLI,
-// managed identity, …).
-func Credential() (azcore.TokenCredential, error) {
+// Credential builds the Azure token credential: the explicit service principal
+// when complete, else one from env — AZURE_* (SDK convention) or ARM_*
+// (Terraform convention, what InfraDots stores) — else the SDK default chain
+// (az CLI, managed identity, …).
+func Credential(tenant, client, secret string) (azcore.TokenCredential, error) {
 	if os.Getenv("ARM_ENDPOINT") != "" {
 		// A non-public endpoint can't mint real Entra tokens; emulators accept
 		// any bearer token.
 		return staticCredential{}, nil
 	}
-	tenant := envFirst("AZURE_TENANT_ID", "ARM_TENANT_ID")
-	client := envFirst("AZURE_CLIENT_ID", "ARM_CLIENT_ID")
-	secret := envFirst("AZURE_CLIENT_SECRET", "ARM_CLIENT_SECRET")
+	if tenant == "" {
+		tenant = envFirst("AZURE_TENANT_ID", "ARM_TENANT_ID")
+	}
+	if client == "" {
+		client = envFirst("AZURE_CLIENT_ID", "ARM_CLIENT_ID")
+	}
+	if secret == "" {
+		secret = envFirst("AZURE_CLIENT_SECRET", "ARM_CLIENT_SECRET")
+	}
 	if tenant != "" && client != "" && secret != "" {
 		return azidentity.NewClientSecretCredential(tenant, client, secret, nil)
 	}

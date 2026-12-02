@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+
 	"drifthound/internal/awsclient"
 	"drifthound/internal/collector/cloud/azgraph"
 	"drifthound/internal/collector/cloud/explorer"
@@ -30,6 +33,15 @@ type Options struct {
 	// diff then lists every state resource as a ghost.
 	Providers   []string
 	UseExplorer bool
+
+	// CheckOnly stops after the per-provider enablement probes: the report
+	// carries only Providers and Errors, no state is downloaded.
+	CheckOnly bool
+
+	// Creds carries per-scan cloud credentials (the serve path, where each
+	// request may belong to a different org). Zero values fall back to each
+	// SDK's default chain (env, shared config, metadata) — the CLI path.
+	Creds Credentials
 
 	Globs     []string
 	S3URIs    []string
@@ -54,6 +66,20 @@ type Options struct {
 
 	Logf   func(format string, args ...any)
 	Debugf func(format string, args ...any)
+}
+
+// Credentials are explicit per-scan cloud credentials. JSON tags match the
+// serve request body; values are never logged.
+type Credentials struct {
+	AWSAccessKeyID     string `json:"aws_access_key_id,omitempty"`
+	AWSSecretAccessKey string `json:"aws_secret_access_key,omitempty"`
+	AWSSessionToken    string `json:"aws_session_token,omitempty"`
+
+	AzureTenantID     string `json:"azure_tenant_id,omitempty"`
+	AzureClientID     string `json:"azure_client_id,omitempty"`
+	AzureClientSecret string `json:"azure_client_secret,omitempty"`
+
+	GCPServiceAccountJSON string `json:"gcp_service_account_json,omitempty"`
 }
 
 // collector is what every cloud provider's enumerator implements.
@@ -110,7 +136,7 @@ func Scan(ctx context.Context, o Options) (*Report, error) {
 		}
 		active = append(active, run)
 	}
-	if len(requested) > 0 && len(active) == 0 {
+	if o.CheckOnly || (len(requested) > 0 && len(active) == 0) {
 		rep.finalize()
 		return rep, nil
 	}
@@ -198,7 +224,7 @@ func buildCollector(ctx context.Context, provider string, o Options, exclude []s
 	switch provider {
 	case resource.ProviderAWS:
 		run := providerRun{name: provider, classify: classifyAWS}
-		cfg, err := awsclient.LoadDefault(ctx, o.AWSRegion)
+		cfg, err := awsConfig(ctx, o)
 		if err != nil {
 			return run, err
 		}
@@ -210,7 +236,7 @@ func buildCollector(ctx context.Context, provider string, o Options, exclude []s
 		return run, nil
 	case resource.ProviderAzure:
 		run := providerRun{name: provider, classify: classifyAzure}
-		cred, err := azgraph.Credential()
+		cred, err := azgraph.Credential(o.Creds.AzureTenantID, o.Creds.AzureClientID, o.Creds.AzureClientSecret)
 		if err != nil {
 			return run, err
 		}
@@ -221,7 +247,7 @@ func buildCollector(ctx context.Context, provider string, o Options, exclude []s
 		return run, nil
 	case resource.ProviderGCP:
 		run := providerRun{name: provider, classify: classifyGCP}
-		coll, err := gcpasset.New(ctx, gcpProjects(o.Accounts))
+		coll, err := gcpasset.New(ctx, gcpProjects(o.Accounts), o.Creds.GCPServiceAccountJSON)
 		if err != nil {
 			return run, err
 		}
@@ -271,6 +297,19 @@ func isAWSAccountID(a string) bool {
 	return true
 }
 
+// awsConfig is the default chain, overridden by explicit per-scan credentials.
+func awsConfig(ctx context.Context, o Options) (aws.Config, error) {
+	cfg, err := awsclient.LoadDefault(ctx, o.AWSRegion)
+	if err != nil {
+		return cfg, err
+	}
+	if o.Creds.AWSAccessKeyID != "" {
+		cfg.Credentials = aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(
+			o.Creds.AWSAccessKeyID, o.Creds.AWSSecretAccessKey, o.Creds.AWSSessionToken))
+	}
+	return cfg, nil
+}
+
 func dropProviders(rs []resource.Resource, drop map[string]bool) []resource.Resource {
 	out := rs[:0]
 	for _, r := range rs {
@@ -292,7 +331,7 @@ func buildStateSources(ctx context.Context, o Options, logf func(format string, 
 	}
 
 	if len(o.S3URIs) > 0 {
-		cfg, err := awsclient.LoadDefault(ctx, o.AWSRegion)
+		cfg, err := awsConfig(ctx, o)
 		if err != nil {
 			return nil, err
 		}

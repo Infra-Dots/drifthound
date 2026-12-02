@@ -179,6 +179,46 @@ disabled inventory API fails in seconds.
 
 Run `./drifthound scan --help` for the full flag list.
 
+## Serve mode
+
+`drifthound serve --listen :8080` exposes scans over HTTP for platform use
+(InfraDots runs it as a cluster-internal service). Auth is a shared bearer
+token, required at startup via `DRIFTHOUND_API_TOKEN`.
+
+- `POST /v1/scans` → `202 {"id": "..."}`. The body carries the scan options
+  **plus per-request cloud credentials** and the InfraDots state source — the
+  server holds no standing cloud or idp credentials, and request bodies are
+  never logged:
+
+  ```json
+  {
+    "check_only": false,
+    "providers": ["aws", "azure"],
+    "accounts": ["123456789012"],
+    "regions": ["eu-central-1"],
+    "idp": {"org": "acme", "token": "<short-lived token minted per scan>"},
+    "credentials": {
+      "aws_access_key_id": "...", "aws_secret_access_key": "...",
+      "azure_tenant_id": "...", "azure_client_id": "...", "azure_client_secret": "...",
+      "gcp_service_account_json": "{...}"
+    }
+  }
+  ```
+
+  `check_only: true` runs only the per-provider enablement probes and returns
+  their coded errors in seconds — no state download.
+- `GET /v1/scans/{id}` → `{"status": "running|done|error", "report": …,
+  "error": …}`. Results are in-memory, kept for 1 h; scans run with bounded
+  concurrency (2) and a 30 min timeout.
+- `GET /healthz` — unauthenticated, for probes.
+
+The Docker image (distroless, static binary) defaults to `serve`:
+
+```bash
+docker build -t drifthound .
+docker run -p 8080:8080 -e DRIFTHOUND_API_TOKEN=... drifthound
+```
+
 ## Filtering noisy services
 
 `--exclude-service` drops resources by AWS service identifier from **both sides** of the diff — without this the excluded cloud resources would show up as "unscoped" and the excluded code resources as "ghost". The filter is pushed into the Resource Explorer query (`-service:<name>`) so excluded resources aren't even fetched, and it also runs as a post-load pass to keep both sides symmetric.
