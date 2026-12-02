@@ -233,3 +233,12 @@ go test ./...
 go build ./...
 ```
 
+Integration tests run the real AWS path (Resource Explorer probe + Search +
+diff) against [floci](https://floci.io), an AWS emulator, and are gated behind
+the `integration` build tag (CI runs them with a floci service container):
+
+```bash
+docker run -d -p 4566:4566 floci/floci:2.6.0
+go test -tags integration -run Floci ./internal/scan
+```
+
