@@ -23,6 +23,7 @@ const (
 	CodeNoAggregatorIndex       = "no_aggregator_index"
 	CodeInsufficientPermissions = "insufficient_permissions"
 	CodeSourceFailed            = "source_failed"
+	CodeStateUnreadable         = "state_unreadable"
 )
 
 // Report is the structured scan result, stable across CLI and HTTP consumers.
