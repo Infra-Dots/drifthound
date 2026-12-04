@@ -194,3 +194,32 @@ func TestClassifyAWS(t *testing.T) {
 		t.Errorf("fallback code = %q", e.Code)
 	}
 }
+
+func TestBadStateSkippedWithError(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "a.tfstate")
+	bad := filepath.Join(dir, "b.tfstate")
+	if err := os.WriteFile(good, []byte(stateFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte(`{"version": 4, "resources": [`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Scan(context.Background(), Options{Globs: []string{good, bad}})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(rep.States) != 1 || rep.States[0].Name != good {
+		t.Errorf("states = %+v, want only the good one", rep.States)
+	}
+	if len(rep.Errors) != 1 || rep.Errors[0].Code != CodeStateUnreadable || rep.Errors[0].Source != bad {
+		t.Fatalf("errors = %+v, want one state_unreadable for %s", rep.Errors, bad)
+	}
+	if rep.Errors[0].Remediation == "" {
+		t.Error("remediation is empty")
+	}
+	if got := len(rep.Ghost); got != 2 {
+		t.Errorf("ghost = %d, want 2 (good state still loaded)", got)
+	}
+}

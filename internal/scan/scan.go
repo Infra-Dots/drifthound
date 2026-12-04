@@ -95,9 +95,9 @@ type providerRun struct {
 }
 
 // Scan runs probe → load states → enumerate → diff. Provider-side failures
-// (API not enabled, missing credentials or permissions) come back as
-// Report.Errors with remediations; infrastructure failures (bad flags,
-// unreadable state) error.
+// (API not enabled, missing credentials or permissions) and unparseable state
+// objects come back as Report.Errors with remediations; infrastructure
+// failures (bad flags, unreachable state source) error.
 func Scan(ctx context.Context, o Options) (*Report, error) {
 	logf := o.Logf
 	if logf == nil {
@@ -146,10 +146,11 @@ func Scan(ctx context.Context, o Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	states, unverifiable, err := loadStates(ctx, sources, o.Accounts, o.Regions, parseSet)
+	states, unverifiable, stateErrs, err := loadStates(ctx, sources, o.Accounts, o.Regions, parseSet, logf)
 	if err != nil {
 		return nil, err
 	}
+	rep.Errors = append(rep.Errors, stateErrs...)
 	rep.Summary.Unverifiable = unverifiable
 
 	// Step 3: enumerate. A provider failing mid-enumeration is dropped from
@@ -410,14 +411,16 @@ func collect(ctx context.Context, coll collector) ([]resource.Resource, error) {
 // parseSet, resolves each state's scope, and strips resources without key
 // material (no ARN on aws, no id on azure): they can never match a cloud-side
 // key, so keeping them would report them as ghosts forever. They are returned
-// as a count instead.
-func loadStates(ctx context.Context, sources []state.Source, accounts, regions []string, parseSet map[string]bool) ([]diff.ScopedState, int, error) {
+// as a count instead. A state that fails to parse (malformed, truncated) is
+// skipped and reported as a state_unreadable Error rather than failing the scan.
+func loadStates(ctx context.Context, sources []state.Source, accounts, regions []string, parseSet map[string]bool, logf func(format string, args ...any)) ([]diff.ScopedState, int, []Error, error) {
 	var out []diff.ScopedState
+	var bad []Error
 	unverifiable := 0
 	for _, src := range sources {
 		refs, err := src.Discover(ctx)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		for _, ref := range refs {
 			rc, err := ref.Loader.Load(ctx)
@@ -426,12 +429,19 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 					// Source already logged via its Logf; nothing else to do.
 					continue
 				}
-				return nil, 0, fmt.Errorf("load %s: %w", ref.Name, err)
+				return nil, 0, nil, fmt.Errorf("load %s: %w", ref.Name, err)
 			}
 			resources, err := tfstate.Parse(rc, ref.Name)
 			_ = rc.Close()
 			if err != nil {
-				return nil, 0, fmt.Errorf("parse %s: %w", ref.Name, err)
+				logf("state %s: %v — skipped", ref.Name, err)
+				bad = append(bad, Error{
+					Source:      ref.Name,
+					Code:        CodeStateUnreadable,
+					Message:     fmt.Sprintf("parse %s: %v", ref.Name, err),
+					Remediation: "The object is not valid Terraform state JSON (malformed or truncated). Fix or remove it, or narrow the scan prefix; until then its resources are reported as untracked.",
+				})
+				continue
 			}
 
 			kept := resources[:0]
@@ -471,7 +481,7 @@ func loadStates(ctx context.Context, sources []state.Source, accounts, regions [
 			})
 		}
 	}
-	return out, unverifiable, nil
+	return out, unverifiable, bad, nil
 }
 
 func keyless(r resource.Resource) bool {
