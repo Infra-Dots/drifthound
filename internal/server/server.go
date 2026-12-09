@@ -63,6 +63,7 @@ type Request struct {
 	Providers       []string `json:"providers"`
 	Accounts        []string `json:"accounts"`
 	Regions         []string `json:"regions"`
+	AWSRegion       string   `json:"aws_region"`
 	ExcludeServices []string `json:"exclude_services"`
 
 	// Globs are local tfstate paths — standalone/test use, not the cluster.
@@ -158,6 +159,7 @@ func (s *Server) run(id string, req Request) {
 		Providers:       req.Providers,
 		Accounts:        req.Accounts,
 		Regions:         req.Regions,
+		AWSRegion:       req.AWSRegion,
 		ExcludeServices: req.ExcludeServices,
 		Globs:           req.Globs,
 		IDPOrg:          req.IDP.Org,
